@@ -1,0 +1,1452 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Growing Forest - Fireflies + Layered Mist</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #0a1420;
+        cursor: crosshair;
+      }
+
+      #startButton {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        padding: 20px 40px;
+        font-size: 16px;
+        background: linear-gradient(135deg, #2d5a3d, #5a8862);
+        color: white;
+        border: none;
+        border-radius: 30px;
+        cursor: pointer;
+        z-index: 1000;
+        font-family: monospace;
+      }
+
+      .info {
+        position: fixed;
+        top: 20px;
+        left: 20px;
+        color: rgba(255, 255, 255, 0.6);
+        font-family: monospace;
+        font-size: 11px;
+        background: rgba(0, 0, 0, 0.35);
+        padding: 10px;
+        border-radius: 5px;
+        display: none;
+      }
+
+      .info.active {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <button id="startButton" onclick="startApp()">
+      🌳 Start Growing Forest
+    </button>
+
+    <div class="info" id="info">
+      Click: Plant seed | Move: Wind + disturb fireflies<br />
+      Trees: <span id="treeCount">0</span>
+    </div>
+
+    <script>
+      let trees = [];
+      let seeds = [];
+      let fireflies = [];
+      let windForce = 0;
+      let mouseWind = 0;
+      let appStarted = false;
+
+      const GROWTH_DURATION = 15000;
+      const FADE_DURATION = 8000;
+      const THICKEN_DURATION = 10000;
+      const INITIAL_THICKNESS_FACTOR = 0.08;
+      const BACKGROUND_COLOR = { r: 10, g: 20, b: 32 };
+
+      const TREE_COLOR_FADE_PORTION = 0.75;
+      const TREE_ALPHA_FADE_MULTIPLIER = 2.0;
+
+      const MIN_FIREFLIES = 10;
+      const TARGET_FIREFLIES = 22;
+      let lastFireflyRefillFrame = 0;
+
+      function setup() {
+        createCanvas(windowWidth, windowHeight);
+        strokeCap(ROUND);
+        strokeJoin(ROUND);
+        noLoop();
+      }
+
+      function draw() {
+        background(BACKGROUND_COLOR.r, BACKGROUND_COLOR.g, BACKGROUND_COLOR.b);
+
+        windForce = sin(frameCount * 0.01) * 0.15 + mouseWind * 0.3;
+        mouseWind *= 0.92;
+
+        drawBackMist();
+
+        trees.sort((a, b) => a.birthTime - b.birthTime);
+
+        for (let seed of seeds) {
+          seed.update();
+          seed.render();
+        }
+        seeds = seeds.filter((seed) => !seed.finished);
+
+        for (let tree of trees) {
+          tree.update();
+          tree.render();
+        }
+        trees = trees.filter((tree) => !tree.isFullyDead());
+
+        replenishFirefliesIfNeeded();
+
+        for (let firefly of fireflies) {
+          firefly.update();
+          firefly.render();
+        }
+
+        drawFrontMist();
+
+        if (frameCount % 300 === 0 && trees.length < 15) {
+          trees.push(new Tree(random(50, width - 50)));
+        }
+
+        document.getElementById("treeCount").textContent = trees.length;
+      }
+
+      function replenishFirefliesIfNeeded() {
+        if (frameCount - lastFireflyRefillFrame < 20) return;
+
+        if (fireflies.length < MIN_FIREFLIES) {
+          let amountToAdd = TARGET_FIREFLIES - fireflies.length;
+          amountToAdd = constrain(amountToAdd, 1, 3);
+
+          for (let i = 0; i < amountToAdd; i++) {
+            fireflies.push(new Firefly(fireflies.length + i));
+          }
+
+          lastFireflyRefillFrame = frameCount;
+        }
+      }
+
+      function drawMistLayer(layerConfig, front = false) {
+        let ctx = drawingContext;
+        ctx.save();
+
+        if (!front) {
+          let bgGrad = ctx.createRadialGradient(
+            width * 0.5,
+            height * 0.98,
+            0,
+            width * 0.5,
+            height * 0.98,
+            width * 1.1,
+          );
+          bgGrad.addColorStop(0, "rgba(125,145,138,0.016)");
+          bgGrad.addColorStop(0.45, "rgba(115,132,127,0.010)");
+          bgGrad.addColorStop(1, "rgba(105,118,114,0)");
+          ctx.fillStyle = bgGrad;
+          ctx.fillRect(0, 0, width, height);
+        }
+
+        for (
+          let layerIndex = 0;
+          layerIndex < layerConfig.length;
+          layerIndex++
+        ) {
+          let layer = layerConfig[layerIndex];
+
+          for (let i = 0; i < layer.count; i++) {
+            let id = layerIndex * 30 + i * 5.173 + (front ? 100 : 0);
+            let t = frameCount * layer.speed + id * 9.137;
+
+            let x =
+              width * (0.08 + (i / max(1, layer.count - 1)) * 0.92) +
+              sin(t + id * 0.8) * width * 0.07 +
+              cos(t * 0.63 + id * 1.2) * width * 0.04;
+
+            let y =
+              height * layer.baseY +
+              i * height * layer.stepY +
+              sin(t * 0.85 + id * 0.9) * height * layer.floatY1 +
+              cos(t * 0.52 + id * 1.7) * height * layer.floatY2;
+
+            if (i % 2 === 0) y += height * layer.offsetEven;
+            if (layerIndex === layerConfig.length - 1)
+              y += height * layer.offsetLast;
+
+            let rx = width * (layer.rxBase + i * layer.rxStep) * layer.scale;
+            let ry = height * (layer.ryBase + i * layer.ryStep) * layer.scale;
+
+            let grad = ctx.createRadialGradient(x, y, 0, x, y, rx);
+            grad.addColorStop(
+              0,
+              `rgba(${layer.r1},${layer.g1},${layer.b1},${layer.alpha})`,
+            );
+            grad.addColorStop(
+              0.22,
+              `rgba(${layer.r2},${layer.g2},${layer.b2},${layer.alpha * 0.62})`,
+            );
+            grad.addColorStop(
+              0.5,
+              `rgba(${layer.r3},${layer.g3},${layer.b3},${layer.alpha * 0.26})`,
+            );
+            grad.addColorStop(
+              0.78,
+              `rgba(${layer.r4},${layer.g4},${layer.b4},${layer.alpha * 0.08})`,
+            );
+            grad.addColorStop(1, `rgba(${layer.r4},${layer.g4},${layer.b4},0)`);
+
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.ellipse(
+              x,
+              y,
+              rx,
+              ry,
+              sin(t * 0.28 + id) * 0.16,
+              0,
+              Math.PI * 2,
+            );
+            ctx.fill();
+          }
+        }
+
+        ctx.restore();
+      }
+
+      function drawBackMist() {
+        const backLayers = [
+          {
+            count: 5,
+            alpha: 0.024,
+            speed: 0.00032,
+            scale: 1.5,
+            baseY: 0.72,
+            stepY: 0.035,
+            floatY1: 0.03,
+            floatY2: 0.02,
+            offsetEven: 0.08,
+            offsetLast: 0.0,
+            rxBase: 0.28,
+            rxStep: 0.06,
+            ryBase: 0.1,
+            ryStep: 0.018,
+            r1: 155,
+            g1: 180,
+            b1: 170,
+            r2: 138,
+            g2: 160,
+            b2: 152,
+            r3: 118,
+            g3: 136,
+            b3: 130,
+            r4: 98,
+            g4: 110,
+            b4: 108,
+          },
+          {
+            count: 6,
+            alpha: 0.018,
+            speed: 0.0002,
+            scale: 1.9,
+            baseY: 0.77,
+            stepY: 0.035,
+            floatY1: 0.03,
+            floatY2: 0.02,
+            offsetEven: 0.08,
+            offsetLast: 0.0,
+            rxBase: 0.28,
+            rxStep: 0.06,
+            ryBase: 0.1,
+            ryStep: 0.018,
+            r1: 150,
+            g1: 172,
+            b1: 165,
+            r2: 133,
+            g2: 152,
+            b2: 147,
+            r3: 114,
+            g3: 130,
+            b3: 126,
+            r4: 96,
+            g4: 108,
+            b4: 106,
+          },
+          {
+            count: 4,
+            alpha: 0.014,
+            speed: 0.00012,
+            scale: 2.4,
+            baseY: 0.82,
+            stepY: 0.035,
+            floatY1: 0.03,
+            floatY2: 0.02,
+            offsetEven: 0.08,
+            offsetLast: 0.12,
+            rxBase: 0.28,
+            rxStep: 0.06,
+            ryBase: 0.1,
+            ryStep: 0.018,
+            r1: 145,
+            g1: 166,
+            b1: 160,
+            r2: 128,
+            g2: 146,
+            b2: 142,
+            r3: 110,
+            g3: 126,
+            b3: 122,
+            r4: 94,
+            g4: 106,
+            b4: 104,
+          },
+        ];
+
+        drawMistLayer(backLayers, false);
+      }
+
+      function drawFrontMist() {
+        const frontLayers = [
+          {
+            count: 4,
+            alpha: 0.01,
+            speed: 0.00026,
+            scale: 1.3,
+            baseY: 0.76,
+            stepY: 0.03,
+            floatY1: 0.022,
+            floatY2: 0.015,
+            offsetEven: 0.05,
+            offsetLast: 0.02,
+            rxBase: 0.24,
+            rxStep: 0.05,
+            ryBase: 0.07,
+            ryStep: 0.014,
+            r1: 170,
+            g1: 190,
+            b1: 182,
+            r2: 150,
+            g2: 170,
+            b2: 162,
+            r3: 125,
+            g3: 140,
+            b3: 136,
+            r4: 100,
+            g4: 110,
+            b4: 108,
+          },
+          {
+            count: 3,
+            alpha: 0.008,
+            speed: 0.00016,
+            scale: 1.8,
+            baseY: 0.82,
+            stepY: 0.03,
+            floatY1: 0.018,
+            floatY2: 0.012,
+            offsetEven: 0.04,
+            offsetLast: 0.04,
+            rxBase: 0.25,
+            rxStep: 0.05,
+            ryBase: 0.08,
+            ryStep: 0.014,
+            r1: 165,
+            g1: 184,
+            b1: 178,
+            r2: 145,
+            g2: 164,
+            b2: 158,
+            r3: 122,
+            g3: 136,
+            b3: 132,
+            r4: 100,
+            g4: 110,
+            b4: 108,
+          },
+        ];
+
+        drawMistLayer(frontLayers, true);
+      }
+
+      class FallingSeed {
+        constructor(x, y) {
+          this.x = x;
+          this.y = y;
+          this.startY = y - 80;
+          this.currentY = this.startY;
+          this.targetY = height;
+          this.vy = 0;
+          this.gravity = 0.22;
+          this.finished = false;
+          this.planted = false;
+          this.size = 6;
+          this.rotation = random(TWO_PI);
+          this.spin = random(-0.05, 0.05);
+        }
+
+        update() {
+          if (this.finished) return;
+
+          this.vy += this.gravity;
+          this.currentY += this.vy;
+          this.rotation += this.spin;
+
+          if (this.currentY >= this.targetY - 4 && !this.planted) {
+            this.currentY = this.targetY - 4;
+            this.planted = true;
+            trees.push(new Tree(this.x));
+            this.finished = true;
+          }
+        }
+
+        render() {
+          if (this.finished) return;
+
+          push();
+          translate(this.x, this.currentY);
+          rotate(this.rotation);
+          noStroke();
+          fill(160, 130, 90);
+          ellipse(0, 0, this.size, this.size * 0.75);
+          fill(110, 170, 110, 180);
+          ellipse(3, -4, 4, 2);
+          pop();
+        }
+      }
+
+      class Firefly {
+        constructor(index = 0) {
+          this.index = index;
+          this.fast = random() < 0.18;
+          this.slow = random() < 0.8;
+          this.speedMul = this.slow ? random(0.33, 0.5) : 1.0;
+          this.canHoverLong = index < 2;
+
+          this.size = this.fast ? random(2.1, 3.2) : random(1.7, 2.6);
+          this.phase = random(TWO_PI);
+          this.phaseSpeed = this.fast
+            ? random(0.03, 0.06)
+            : random(0.015, 0.035);
+
+          this.wanderNoiseX = random(1000);
+          this.wanderNoiseY = random(1000, 2000);
+
+          this.vx = 0;
+          this.vy = 0;
+
+          this.mode = "arriving";
+          this.modeTimer = int(random(120, 320));
+
+          this.isHoverPaused = false;
+          this.hoverPauseTimer = 0;
+
+          this.arriveTarget = this.randomGroundZoneTarget();
+          this.spawnOutside();
+        }
+
+        speedFactor() {
+          return this.speedMul;
+        }
+
+        randomGroundZoneTarget() {
+          return createVector(
+            random(width * 0.08, width * 0.92),
+            random(height * 0.72, height * 0.93),
+          );
+        }
+
+        spawnOutside() {
+          let side = floor(random(4));
+
+          if (side === 0) {
+            this.x = random(width);
+            this.y = -random(20, 120);
+          } else if (side === 1) {
+            this.x = width + random(20, 120);
+            this.y = random(height);
+          } else if (side === 2) {
+            this.x = random(width);
+            this.y = height + random(20, 120);
+          } else {
+            this.x = -random(20, 120);
+            this.y = random(height);
+          }
+        }
+
+        setLeavingTarget() {
+          let side = floor(random(4));
+          if (side === 0) {
+            this.leaveTarget = createVector(random(width), -random(20, 80));
+          } else if (side === 1) {
+            this.leaveTarget = createVector(
+              width + random(20, 80),
+              random(height),
+            );
+          } else if (side === 2) {
+            this.leaveTarget = createVector(
+              random(width),
+              height + random(20, 80),
+            );
+          } else {
+            this.leaveTarget = createVector(-random(20, 80), random(height));
+          }
+        }
+
+        update() {
+          this.modeTimer--;
+
+          if (this.mode === "arriving") {
+            this.updateArriving();
+            if (
+              dist(this.x, this.y, this.arriveTarget.x, this.arriveTarget.y) <
+              25
+            ) {
+              this.mode = "hovering";
+              this.modeTimer = int(random(260, 600));
+              this.homeTarget = this.arriveTarget.copy();
+            }
+          } else if (this.mode === "hovering") {
+            this.updateHovering();
+
+            if (
+              this.x < -40 ||
+              this.x > width + 40 ||
+              this.y < height * 0.5 ||
+              this.y > height + 30
+            ) {
+              this.mode = "arriving";
+              this.arriveTarget = this.randomGroundZoneTarget();
+              this.modeTimer = int(random(80, 180));
+            }
+
+            if (this.modeTimer <= 0) {
+              let r = random();
+
+              if (this.canHoverLong && !this.isHoverPaused && random() < 0.35) {
+                this.isHoverPaused = true;
+                this.hoverPauseTimer = int(random(300, 420));
+                this.modeTimer = int(random(200, 340));
+              } else if (r < 0.18) {
+                this.mode = "leaving";
+                this.setLeavingTarget();
+                this.modeTimer = int(random(50, 120));
+              } else if (r < 0.75) {
+                this.homeTarget = this.randomGroundZoneTarget();
+                this.modeTimer = int(random(220, 460));
+              } else if (this.fast) {
+                this.homeTarget = createVector(
+                  random(width * 0.08, width * 0.92),
+                  random(height * 0.68, height * 0.9),
+                );
+                this.vx += random(-0.5, 0.5) * this.speedFactor();
+                this.vy += random(-0.2, 0.2) * this.speedFactor();
+                this.modeTimer = int(random(120, 220));
+              } else {
+                this.modeTimer = int(random(160, 320));
+              }
+            }
+          } else if (this.mode === "leaving") {
+            this.updateLeaving();
+
+            if (
+              this.x < -60 ||
+              this.x > width + 60 ||
+              this.y < -60 ||
+              this.y > height + 60
+            ) {
+              this.mode = "arriving";
+              this.arriveTarget = this.randomGroundZoneTarget();
+              this.modeTimer = int(random(80, 180));
+            }
+          }
+
+          this.applyMouseRepulsion();
+          this.applyWind();
+          this.limitAndIntegrate();
+        }
+
+        updateArriving() {
+          let dx = this.arriveTarget.x - this.x;
+          let dy = this.arriveTarget.y - this.y;
+          let d = sqrt(dx * dx + dy * dy) + 0.0001;
+
+          let speed = (this.fast ? 0.08 : 0.05) * this.speedFactor();
+          this.vx += (dx / d) * speed;
+          this.vy += (dy / d) * speed;
+
+          this.wanderNoiseX += 0.01;
+          this.wanderNoiseY += 0.01;
+
+          this.vx +=
+            map(noise(this.wanderNoiseX), 0, 1, -0.02, 0.02) *
+            this.speedFactor();
+          this.vy +=
+            map(noise(this.wanderNoiseY), 0, 1, -0.015, 0.015) *
+            this.speedFactor();
+        }
+
+        updateHovering() {
+          if (!this.homeTarget) this.homeTarget = this.randomGroundZoneTarget();
+
+          if (this.isHoverPaused) {
+            this.hoverPauseTimer--;
+
+            let microX = sin(frameCount * 0.03 + this.phase) * 0.01;
+            let microY = cos(frameCount * 0.025 + this.phase * 1.3) * 0.008;
+
+            this.vx += microX;
+            this.vy += microY;
+
+            this.vx *= 0.92;
+            this.vy *= 0.92;
+
+            if (this.hoverPauseTimer <= 0) {
+              this.isHoverPaused = false;
+            }
+            return;
+          }
+
+          this.wanderNoiseX += this.fast ? 0.016 : 0.01;
+          this.wanderNoiseY += this.fast ? 0.016 : 0.01;
+
+          let driftX =
+            map(noise(this.wanderNoiseX), 0, 1, -0.08, 0.08) *
+            this.speedFactor();
+          let driftY =
+            map(noise(this.wanderNoiseY), 0, 1, -0.05, 0.05) *
+            this.speedFactor();
+
+          let pullX =
+            (this.homeTarget.x - this.x) *
+            (this.fast ? 0.0032 : 0.0024) *
+            this.speedFactor();
+          let pullY =
+            (this.homeTarget.y - this.y) *
+            (this.fast ? 0.003 : 0.0022) *
+            this.speedFactor();
+
+          this.vx += driftX + pullX;
+          this.vy += driftY + pullY;
+
+          if (this.fast && random() < 0.0025) {
+            let angle = random(TWO_PI);
+            let burst = random(0.5, 1.1) * this.speedFactor();
+            this.vx += cos(angle) * burst;
+            this.vy += sin(angle) * burst * 0.35;
+          }
+        }
+
+        updateLeaving() {
+          if (!this.leaveTarget) this.setLeavingTarget();
+
+          let dx = this.leaveTarget.x - this.x;
+          let dy = this.leaveTarget.y - this.y;
+          let d = sqrt(dx * dx + dy * dy) + 0.0001;
+
+          let speed = (this.fast ? 0.09 : 0.055) * this.speedFactor();
+          this.vx += (dx / d) * speed;
+          this.vy += (dy / d) * speed;
+        }
+
+        applyMouseRepulsion() {
+          let dx = this.x - mouseX;
+          let dy = this.y - mouseY;
+          let d = sqrt(dx * dx + dy * dy);
+
+          let influenceRadius = 110;
+
+          if (d < influenceRadius && appStarted) {
+            let force = map(d, 0, influenceRadius, 1.8, 0);
+            let nx = dx / (d + 0.001);
+            let ny = dy / (d + 0.001);
+
+            this.vx += nx * force * 0.18;
+            this.vy += ny * force * 0.18;
+
+            if (this.fast) {
+              this.vx += nx * force * 0.05;
+              this.vy += ny * force * 0.05;
+            }
+          }
+        }
+
+        applyWind() {
+          this.vx +=
+            windForce * (this.fast ? 0.02 : 0.015) * this.speedFactor();
+        }
+
+        limitAndIntegrate() {
+          let maxSpeed = (this.fast ? 1.8 : 1.1) * this.speedFactor();
+          if (this.isHoverPaused) maxSpeed *= 0.35;
+
+          let speed = sqrt(this.vx * this.vx + this.vy * this.vy);
+
+          if (speed > maxSpeed) {
+            this.vx = (this.vx / speed) * maxSpeed;
+            this.vy = (this.vy / speed) * maxSpeed;
+          }
+
+          this.x += this.vx;
+          this.y += this.vy;
+
+          let damping = this.fast ? 0.972 : 0.982;
+          if (this.slow) damping = 0.986;
+          if (this.isHoverPaused) damping = 0.9;
+
+          this.vx *= damping;
+          this.vy *= damping;
+
+          if (this.mode !== "leaving") {
+            if (this.y < height * 0.58) this.vy += 0.015;
+            if (this.y > height - 10) this.vy -= 0.02;
+          }
+        }
+
+        renderGlowGradient(x, y, radius, alphaBase) {
+          let ctx = drawingContext;
+          ctx.save();
+
+          let grad = ctx.createRadialGradient(x, y, 0, x, y, radius);
+          grad.addColorStop(0, `rgba(255,248,190,${(alphaBase / 255) * 0.9})`);
+          grad.addColorStop(
+            0.18,
+            `rgba(255,235,120,${(alphaBase / 255) * 0.32})`,
+          );
+          grad.addColorStop(
+            0.45,
+            `rgba(255,220,90,${(alphaBase / 255) * 0.08})`,
+          );
+          grad.addColorStop(1, `rgba(255,220,90,0)`);
+
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.restore();
+        }
+
+        render() {
+          let flicker =
+            map(
+              sin(frameCount * this.phaseSpeed + this.phase),
+              -1,
+              1,
+              110,
+              255,
+            ) + (this.fast ? sin(frameCount * 0.11 + this.phase * 2) * 10 : 0);
+
+          let glowRadius = this.fast
+            ? this.size * 2.2 + map(flicker, 110, 255, 0.2, 2.0)
+            : this.size * 1.8 + map(flicker, 110, 255, 0.1, 1.4);
+
+          this.renderGlowGradient(this.x, this.y, glowRadius, flicker);
+
+          noStroke();
+          fill(255, 248, 190, flicker);
+          ellipse(this.x, this.y, this.size);
+
+          fill(255, 255, 220, min(255, flicker + 20));
+          ellipse(this.x, this.y, this.size * 0.45);
+        }
+      }
+
+      class Tree {
+        constructor(x) {
+          this.rootX = x;
+          this.rootY = height;
+          this.birthTime = millis();
+
+          this.trunkHeight = height * 1.5;
+          this.currentTrunkLength = 0;
+          this.baseThickness = random(12, 20);
+
+          this.isFading = false;
+          this.fadeStartTime = 0;
+          this.fadeAmount = 0;
+          this.isDead = false;
+          this.alphaFade = 255;
+
+          this.treeColor = {
+            r: random(70, 110),
+            g: random(130, 170),
+            b: random(70, 100),
+          };
+
+          this.swayAmount = 0;
+
+          this.trunkCurve = this.generateOrganicLine(this.trunkHeight, 0.5);
+          this.branches = [];
+          this.planBranches();
+        }
+
+        generateOrganicLine(length, complexity) {
+          let points = [];
+          let numSegments = Math.floor(length / 8);
+          let xOffset = 0;
+          let direction = 0;
+
+          for (let i = 0; i <= numSegments; i++) {
+            let progress = i / numSegments;
+
+            if (i % 5 === 0) {
+              direction =
+                random(-complexity, complexity) * (1 - progress * 0.7);
+            }
+
+            xOffset += direction;
+            xOffset += (noise(i * 0.1, this.rootX * 0.01) - 0.5) * 3;
+
+            let maxOffset = 40 * (1 - progress * 0.8);
+            xOffset = constrain(xOffset, -maxOffset, maxOffset);
+
+            points.push({
+              x: xOffset,
+              y: -length * progress,
+              originalX: xOffset,
+            });
+          }
+
+          return points;
+        }
+
+        generateBranchCurve(length, angle) {
+          let points = [];
+          let numSegments = Math.floor(length / 6);
+          let currentX = 0;
+          let currentY = 0;
+          let currentAngle = angle;
+
+          points.push({
+            x: 0,
+            y: 0,
+            originalX: 0,
+            originalY: 0,
+          });
+
+          for (let i = 1; i <= numSegments; i++) {
+            if (i % 3 === 0) {
+              currentAngle += random(-0.12, 0.12);
+            }
+
+            let step = 6;
+            currentX += Math.sin(currentAngle) * step;
+            currentY -= Math.cos(currentAngle) * step;
+
+            currentX += (noise(i * 0.2, angle * 100) - 0.5) * 1.5;
+
+            points.push({
+              x: currentX,
+              y: currentY,
+              originalX: currentX,
+              originalY: currentY,
+            });
+          }
+
+          return points;
+        }
+
+        planBranches() {
+          let numMainBranches = floor(random(5, 8));
+
+          for (let i = 0; i < numMainBranches; i++) {
+            let attachmentRatio = random(0.2, 0.7);
+            let branchSide = random() > 0.5 ? 1 : -1;
+
+            let mainBranch = {
+              type: "primary",
+              attachmentRatio,
+              attachmentHeight: 0,
+              side: branchSide,
+              angle: random(PI / 6, PI / 3.2) * branchSide,
+              born: false,
+              birthTime: 0,
+              currentLength: 0,
+              maxLength: height * (1 - attachmentRatio) + 100,
+              baseThickness:
+                this.baseThickness *
+                random(0.3, 0.5) *
+                (1 - attachmentRatio * 0.3),
+              curve: null,
+              subBranches: [],
+              fullyGrown: false,
+            };
+
+            mainBranch.curve = this.generateBranchCurve(
+              mainBranch.maxLength,
+              mainBranch.angle,
+            );
+
+            if (random() > 0.25) {
+              this.planSubBranches(mainBranch);
+            }
+
+            this.branches.push(mainBranch);
+          }
+        }
+
+        planSubBranches(parentBranch) {
+          let numSub = floor(random(2, 4));
+
+          for (let i = 0; i < numSub; i++) {
+            let attachRatio = random(0.3, 0.75);
+
+            let subBranch = {
+              type: "secondary",
+              parent: parentBranch,
+              attachmentRatio: attachRatio,
+              side: random() > 0.5 ? 1 : -1,
+              angle: random(PI / 8, PI / 4) * (random() > 0.5 ? 1 : -1),
+              born: false,
+              birthTime: 0,
+              currentLength: 0,
+              maxLength: parentBranch.maxLength * (1 - attachRatio) + 40,
+              baseThickness: parentBranch.baseThickness * random(0.3, 0.5),
+              curve: null,
+              fullyGrown: false,
+            };
+
+            subBranch.curve = this.generateBranchCurve(
+              subBranch.maxLength,
+              subBranch.angle,
+            );
+
+            parentBranch.subBranches.push(subBranch);
+          }
+        }
+
+        update() {
+          let age = millis() - this.birthTime;
+
+          let growthProgress = min(2, age / GROWTH_DURATION);
+          this.currentTrunkLength = min(
+            this.trunkHeight,
+            this.trunkHeight * growthProgress * 0.8,
+          );
+
+          let allBranchesGrown = true;
+
+          for (let branch of this.branches) {
+            let requiredHeight = this.trunkHeight * branch.attachmentRatio;
+
+            if (!branch.born && this.currentTrunkLength >= requiredHeight) {
+              branch.born = true;
+              branch.birthTime = millis();
+              branch.attachmentHeight = requiredHeight;
+            }
+
+            if (branch.born) {
+              let branchAge = millis() - branch.birthTime;
+              let branchGrowth = branchAge / (GROWTH_DURATION * 0.8);
+              branch.currentLength = min(
+                branch.maxLength,
+                branch.maxLength * branchGrowth,
+              );
+
+              if (branch.currentLength >= branch.maxLength) {
+                branch.fullyGrown = true;
+              } else {
+                allBranchesGrown = false;
+              }
+
+              for (let sub of branch.subBranches) {
+                let parentProgress = branch.currentLength / branch.maxLength;
+
+                if (!sub.born && parentProgress >= sub.attachmentRatio) {
+                  sub.born = true;
+                  sub.birthTime = millis();
+                }
+
+                if (sub.born) {
+                  let subAge = millis() - sub.birthTime;
+                  let subGrowth = subAge / (GROWTH_DURATION * 0.5);
+                  sub.currentLength = min(
+                    sub.maxLength,
+                    sub.maxLength * subGrowth,
+                  );
+
+                  if (sub.currentLength >= sub.maxLength) {
+                    sub.fullyGrown = true;
+                  } else {
+                    allBranchesGrown = false;
+                  }
+                } else {
+                  allBranchesGrown = false;
+                }
+              }
+            } else {
+              allBranchesGrown = false;
+            }
+          }
+
+          if (
+            !this.isFading &&
+            allBranchesGrown &&
+            this.currentTrunkLength >= height
+          ) {
+            this.isFading = true;
+            this.fadeStartTime = millis();
+          }
+
+          if (this.isFading) {
+            let elapsed = millis() - this.fadeStartTime;
+            let colorPhaseDuration = FADE_DURATION;
+            let alphaPhaseDuration = FADE_DURATION * TREE_ALPHA_FADE_MULTIPLIER;
+            let totalFadeDuration = colorPhaseDuration + alphaPhaseDuration;
+
+            let fadeProgress = min(1, elapsed / totalFadeDuration);
+            this.fadeAmount = fadeProgress;
+
+            if (elapsed <= colorPhaseDuration) {
+              this.alphaFade = 255;
+            } else {
+              let t = map(elapsed, colorPhaseDuration, totalFadeDuration, 0, 1);
+              t = constrain(t, 0, 1);
+              t = t * t;
+              this.alphaFade = lerp(255, 0, t);
+            }
+
+            if (fadeProgress >= 1) {
+              this.isDead = true;
+            }
+          }
+
+          this.swayAmount =
+            sin(frameCount * 0.02 + this.rootX * 0.01) * windForce;
+        }
+
+        render() {
+          push();
+          translate(this.rootX, this.rootY);
+
+          let trunkWorld = this.getTrunkWorldPoints();
+
+          this.renderTrunk(trunkWorld);
+
+          for (let branch of this.branches) {
+            if (branch.born) {
+              this.renderBranch(branch, trunkWorld);
+            }
+          }
+
+          pop();
+        }
+
+        getThicknessGrowthFactor(segmentBirthTime) {
+          let t = constrain(
+            (millis() - segmentBirthTime) / THICKEN_DURATION,
+            0,
+            1,
+          );
+          return lerp(INITIAL_THICKNESS_FACTOR, 1.0, t);
+        }
+
+        getTrunkTipThinFactor(ratio, segmentBirthTime) {
+          let age = millis() - segmentBirthTime;
+          let youngT = constrain(age / (THICKEN_DURATION * 1.4), 0, 1);
+
+          let tipZone = 1.0;
+          if (ratio > 0.8) {
+            tipZone = map(ratio, 0.8, 1.0, 1.0, 0.22);
+          }
+
+          return lerp(tipZone, 1.0, youngT);
+        }
+
+        getThicknessParams(level) {
+          if (level === 0) {
+            return {
+              taper: 0.985,
+              minThickness: 0.06,
+            };
+          }
+
+          if (level === 1) {
+            return {
+              taper: 0.7,
+              minThickness: 0.6,
+            };
+          }
+
+          return {
+            taper: 0.72,
+            minThickness: 0.6,
+          };
+        }
+
+        getSegmentThickness(level, baseThickness, ratio, segmentBirthTime) {
+          let params = this.getThicknessParams(level);
+
+          let targetThickness = max(
+            params.minThickness,
+            baseThickness * (1 - ratio * params.taper),
+          );
+
+          // Ключевая логика:
+          // у ствола молодой растущий кончик временно ведёт себя как ветка,
+          // а потом постепенно "наливается" в ствол.
+          if (level === 0) {
+            let branchLikeThickness = max(
+              0.05,
+              baseThickness * 0.22 * (1 - ratio * 0.78),
+            );
+
+            let trunkness = constrain(
+              (millis() - segmentBirthTime) / (THICKEN_DURATION * 1.8),
+              0,
+              1,
+            );
+            trunkness = trunkness * trunkness;
+
+            targetThickness = lerp(
+              branchLikeThickness,
+              targetThickness,
+              trunkness,
+            );
+
+            let tipThinFactor = this.getTrunkTipThinFactor(
+              ratio,
+              segmentBirthTime,
+            );
+            targetThickness *= tipThinFactor;
+
+            targetThickness = max(0.04, targetThickness);
+          }
+
+          let thickness =
+            targetThickness * this.getThicknessGrowthFactor(segmentBirthTime);
+
+          return thickness;
+        }
+
+        getTrunkWorldPoints() {
+          let pts = [];
+
+          for (let i = 0; i < this.trunkCurve.length; i++) {
+            let ratio = i / (this.trunkCurve.length - 1);
+            let windEffect = this.swayAmount * ratio * 30;
+
+            pts.push({
+              x: this.trunkCurve[i].originalX + windEffect,
+              y: this.trunkCurve[i].y,
+            });
+          }
+
+          return pts;
+        }
+
+        getSegmentAngle(points, index) {
+          let i1 = max(0, index - 1);
+          let i2 = min(points.length - 1, index + 1);
+
+          let dx = points[i2].x - points[i1].x;
+          let dy = points[i2].y - points[i1].y;
+
+          return atan2(dy, dx);
+        }
+
+        rotateLocalPoint(px, py, angle) {
+          return {
+            x: px * cos(angle) - py * sin(angle),
+            y: px * sin(angle) + py * cos(angle),
+          };
+        }
+
+        buildAttachedBranchWorldPoints(
+          curve,
+          attachPoint,
+          attachAngle,
+          flexAmount,
+        ) {
+          let pts = [];
+
+          for (let i = 0; i < curve.length; i++) {
+            let ratio = i / (curve.length - 1);
+
+            let flexAngle = this.swayAmount * ratio * flexAmount;
+            let totalAngle = attachAngle + flexAngle;
+
+            let rotated = this.rotateLocalPoint(
+              curve[i].originalX,
+              curve[i].originalY,
+              totalAngle + HALF_PI,
+            );
+
+            pts.push({
+              x: attachPoint.x + rotated.x,
+              y: attachPoint.y + rotated.y,
+            });
+          }
+
+          return pts;
+        }
+
+        renderPolyline(
+          worldPoints,
+          curve,
+          currentLength,
+          baseThickness,
+          level,
+          bornTime,
+          growthSpan,
+        ) {
+          let drawLength = currentLength;
+          let segmentsToDraw = 0;
+          let accumulatedLength = 0;
+
+          for (let i = 0; i < curve.length - 1; i++) {
+            let segLength = dist(
+              curve[i].originalX,
+              curve[i].originalY,
+              curve[i + 1].originalX,
+              curve[i + 1].originalY,
+            );
+
+            if (accumulatedLength + segLength <= drawLength) {
+              segmentsToDraw = i + 1;
+              accumulatedLength += segLength;
+            } else {
+              break;
+            }
+          }
+
+          for (let i = 0; i < segmentsToDraw; i++) {
+            let p1 = worldPoints[i];
+            let p2 = worldPoints[i + 1];
+            let ratio = i / (curve.length - 1);
+
+            let segmentBirthTime = bornTime + ratio * growthSpan;
+            let thickness = this.getSegmentThickness(
+              level,
+              baseThickness,
+              ratio,
+              segmentBirthTime,
+            );
+
+            stroke(this.getColor());
+            strokeWeight(thickness);
+            line(p1.x, p1.y, p2.x, p2.y);
+          }
+
+          if (
+            segmentsToDraw < curve.length - 1 &&
+            drawLength > accumulatedLength
+          ) {
+            let remainingLength = drawLength - accumulatedLength;
+
+            let segLength = dist(
+              curve[segmentsToDraw].originalX,
+              curve[segmentsToDraw].originalY,
+              curve[segmentsToDraw + 1].originalX,
+              curve[segmentsToDraw + 1].originalY,
+            );
+
+            let t = min(1, remainingLength / segLength);
+
+            let p1 = worldPoints[segmentsToDraw];
+            let p2 = worldPoints[segmentsToDraw + 1];
+
+            let x2 = lerp(p1.x, p2.x, t);
+            let y2 = lerp(p1.y, p2.y, t);
+
+            let ratio = segmentsToDraw / (curve.length - 1);
+            let segmentBirthTime = bornTime + ratio * growthSpan;
+
+            let thickness = this.getSegmentThickness(
+              level,
+              baseThickness,
+              ratio,
+              segmentBirthTime,
+            );
+
+            stroke(this.getColor());
+            strokeWeight(thickness);
+            line(p1.x, p1.y, x2, y2);
+          }
+
+          return segmentsToDraw;
+        }
+
+        renderTrunk(trunkWorld) {
+          noFill();
+
+          this.renderPolyline(
+            trunkWorld,
+            this.trunkCurve.map((p) => ({
+              originalX: p.originalX,
+              originalY: p.y,
+            })),
+            this.currentTrunkLength,
+            this.baseThickness,
+            0,
+            this.birthTime,
+            GROWTH_DURATION,
+          );
+        }
+
+        renderBranch(branch, trunkWorld) {
+          let attachIndex = floor(
+            branch.attachmentRatio * (this.trunkCurve.length - 1),
+          );
+          attachIndex = constrain(attachIndex, 1, trunkWorld.length - 2);
+
+          let attachPoint = trunkWorld[attachIndex];
+          let attachAngle = this.getSegmentAngle(trunkWorld, attachIndex);
+
+          let branchWorld = this.buildAttachedBranchWorldPoints(
+            branch.curve,
+            attachPoint,
+            attachAngle,
+            0.18,
+          );
+
+          let branchSegmentsDrawn = this.renderPolyline(
+            branchWorld,
+            branch.curve,
+            branch.currentLength,
+            branch.baseThickness,
+            1,
+            branch.birthTime,
+            GROWTH_DURATION * 0.8,
+          );
+
+          for (let sub of branch.subBranches) {
+            if (!sub.born) continue;
+
+            let attachDistance = branch.maxLength * sub.attachmentRatio;
+            if (branch.currentLength < attachDistance) continue;
+
+            let subAttachIndex = floor(
+              sub.attachmentRatio * (branch.curve.length - 1),
+            );
+            subAttachIndex = constrain(
+              subAttachIndex,
+              1,
+              min(branchSegmentsDrawn, branchWorld.length - 2),
+            );
+
+            let subAttachPoint = branchWorld[subAttachIndex];
+            let subAttachAngle = this.getSegmentAngle(
+              branchWorld,
+              subAttachIndex,
+            );
+
+            let subWorld = this.buildAttachedBranchWorldPoints(
+              sub.curve,
+              subAttachPoint,
+              subAttachAngle,
+              0.1,
+            );
+
+            this.renderPolyline(
+              subWorld,
+              sub.curve,
+              sub.currentLength,
+              sub.baseThickness,
+              2,
+              sub.birthTime,
+              GROWTH_DURATION * 0.5,
+            );
+          }
+        }
+
+        getColor() {
+          let elapsed = this.isFading ? millis() - this.fadeStartTime : 0;
+          let colorPhaseDuration = FADE_DURATION;
+          let colorFadeT = constrain(elapsed / colorPhaseDuration, 0, 1);
+
+          let r = lerp(
+            this.treeColor.r,
+            BACKGROUND_COLOR.r,
+            colorFadeT * TREE_COLOR_FADE_PORTION,
+          );
+          let g = lerp(
+            this.treeColor.g,
+            BACKGROUND_COLOR.g,
+            colorFadeT * TREE_COLOR_FADE_PORTION,
+          );
+          let b = lerp(
+            this.treeColor.b,
+            BACKGROUND_COLOR.b,
+            colorFadeT * TREE_COLOR_FADE_PORTION,
+          );
+
+          return color(r, g, b, this.alphaFade);
+        }
+
+        isFullyDead() {
+          return this.isDead;
+        }
+      }
+
+      function startApp() {
+        appStarted = true;
+
+        for (let i = 0; i < 3; i++) {
+          setTimeout(() => {
+            trees.push(new Tree(random(100, width - 100)));
+          }, i * 2000);
+        }
+
+        for (let i = 0; i < 22; i++) {
+          fireflies.push(new Firefly(i));
+        }
+
+        document.getElementById("startButton").style.display = "none";
+        document.getElementById("info").classList.add("active");
+
+        loop();
+      }
+
+      function mousePressed() {
+        if (appStarted) {
+          seeds.push(new FallingSeed(mouseX, mouseY));
+        }
+      }
+
+      function mouseMoved() {
+        if (appStarted) {
+          mouseWind = (mouseX - pmouseX) / 25;
+          mouseWind = constrain(mouseWind, -1, 1);
+        }
+      }
+
+      function windowResized() {
+        resizeCanvas(windowWidth, windowHeight);
+
+        for (let firefly of fireflies) {
+          if (firefly.homeTarget) {
+            firefly.homeTarget.x = constrain(firefly.homeTarget.x, 0, width);
+            firefly.homeTarget.y = constrain(
+              firefly.homeTarget.y,
+              height * 0.65,
+              height * 0.96,
+            );
+          }
+          if (firefly.arriveTarget) {
+            firefly.arriveTarget.x = constrain(
+              firefly.arriveTarget.x,
+              0,
+              width,
+            );
+            firefly.arriveTarget.y = constrain(
+              firefly.arriveTarget.y,
+              height * 0.65,
+              height * 0.96,
+            );
+          }
+        }
+      }
+    </script>
+  </body>
+</html>
